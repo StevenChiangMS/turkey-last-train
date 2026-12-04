@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>火雞末班車</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#11131d;color:#fff2da;font:16px system-ui;min-height:100dvh;display:grid;place-items:center;padding:12px}main{width:min(1100px,100%)}header,footer{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#1e2230;padding:10px 16px;border:1px solid #41445b}strong,time{color:#ffd781;font-weight:900}time{font-variant-numeric:tabular-nums}#arena{position:relative;border-inline:1px solid #41445b;background:#191826}canvas{width:100%;display:block;touch-action:none;image-rendering:pixelated}#overlay{position:absolute;inset:0;display:grid;place-items:center;background:#10101cc7;padding:12px;overflow:auto}#overlay[hidden]{display:none}.panel{text-align:center;max-width:540px;width:100%;padding:20px;border:1px solid #d79150;background:#202031;box-shadow:6px 6px #121321}h1{font-size:clamp(23px,6vw,62px);margin:0;color:#ffbd69;line-height:1.1}p{margin:12px 0;line-height:1.45}button{font:inherit;font-weight:bold;background:#ffba65;color:#231926;padding:8px 14px;border:0;cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible{outline:3px solid white;outline-offset:2px}#choices{display:flex;justify-content:center;gap:7px;flex-wrap:wrap}footer button{background:#33384d;color:#fff2da}#hint{color:#c2bcd4}#xp{height:4px;background:#282840}#fill{background:#7ee0be;width:0;height:100%}@media(max-width:620px){#arena canvas{height:62dvh;object-fit:fill}.panel{padding:12px}header,footer{padding:8px}#hint{font-size:13px}}
+
+#choices.classes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.classes button{text-align:left;background:#332d42;color:#fff2da;border:1px solid #6a5160;padding:9px 12px}
+.classes button:hover,.classes button:focus-visible{background:#523c4c;border-color:#ffbd69}
+.classes button strong,.classes button small{display:block}
+.classes button small{font-size:13px;font-weight:normal;margin-top:2px}
+@media(max-width:380px){.classes button{padding:6px}.classes button small{font-size:12px}}
+</style>
+<main><header><strong>火雞末班車</strong><span id="stats">生命 100 · Lv. 1 · 擊倒 0</span><time id="clock">05:00</time></header><div id="xp"><div id="fill"></div></div>
+<div id="arena"><canvas id="game" width="800" height="480" aria-label="地下車站遊戲區"></canvas><div id="overlay"><section class="panel"><h1 id="title">火雞末班車</h1><p id="message">車站停電了。值夜班的火雞必須擊倒隧道怪物，撐到末班列車進站。</p><div id="choices"><button id="start">開始值夜班</button></div></section></div></div>
+<footer><span id="hint">WASD／方向鍵移動 · 觸控拖曳 · 武器自動攻擊</span><div><button id="pulse">震波 <kbd>Space</kbd></button> <button id="grid">電網 <kbd>E</kbd></button> <button id="pause">暫停</button></div></footer></main>
+<script>
+'use strict'
+const canvas = document.querySelector('#game')
+const ctx = canvas.getContext('2d')
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id,el]))
+const width = canvas.width, height = canvas.height
+const duration = 300
+const keys = new Set()
+const jobs = {
+  warrior:{name:'劍士火雞',weapon:'闊劍',description:'生命最高，近身揮斬能同時命中多隻怪。',hp:140,speed:153,power:32,range:108,interval:.57,color:'#ffb46a',costume:'#a94f4e'},
+  rogue:{name:'盜賊火雞',weapon:'雙匕首',description:'移動最快，短距離連刺適合打了就跑。',hp:90,speed:205,power:15,range:78,interval:.32,color:'#f398cb',costume:'#915ec2'},
+  mage:{name:'法師火雞',weapon:'火球',description:'火球命中時爆炸，適合把怪聚成一團。',hp:85,speed:157,power:23,range:280,interval:.78,color:'#88d8ff',costume:'#4c8bba'},
+  archer:{name:'弓箭手火雞',weapon:'穿透箭',description:'射程最遠，箭會穿過排成一線的怪。',hp:105,speed:173,power:20,range:375,interval:.56,color:'#b6eda1',costume:'#56946b'}
+}
+let pointer = null, state = 'ready', last = 0, game
+
+function reset(jobId = 'warrior') {
+  const job = jobs[jobId]
+  game = {
+    jobId, job,
+    player:{x:400,y:240,hp:job.hp,face:1,speed:job.speed,invulnerable:0},
+    time:0, level:1, xp:0, kills:0, charge:0, spawn:0,
+    fire:0, pulse:0, grid:0, pulseCooldown:7, power:job.power, mastery:0, interval:job.interval,
+    enemies:[], shots:[], gems:[], effects:[], bossSpawned:false, bossDefeated:false
+  }
+}
+function rect(x,y,w,h,color){ctx.fillStyle=color;ctx.fillRect(Math.round(x),Math.round(y),w,h)}
+function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function circle(x,y,r,color,line=2){
+  ctx.strokeStyle=color;ctx.lineWidth=line;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.stroke()
+}
+function drawStation(){
+  rect(0,0,width,height,'#171725')
+  for(let x=0;x<width;x+=48){
+    rect(x,10,20,460,'#342937')
+    rect(x,99,47,282,'#292a3e')
+    rect(x,100,2,280,'#35354a')
+    for(let y=140;y<380;y+=40)rect(x,y,48,1,'#35354a')
+    rect(x,105,36,4,'#d38b52');rect(x,371,36,4,'#d38b52')
+  }
+  for(const y of [28,65,407,444]){
+    rect(0,y,width,5,'#504255');rect(0,y,width,1,'#886577')
+  }
+  for(const x of [75,725]){
+    rect(x-21,215,42,49,'#342c3d');rect(x-17,219,34,4,'#694759')
+    rect(x-6,227,12,22,'#594256')
+  }
+  rect(313,49,174,28,'#202231');rect(313,49,174,2,'#5a4654')
+  ctx.font='bold 13px monospace';ctx.textAlign='center';ctx.fillStyle='#f0ab67'
+  ctx.fillText(game.time >= duration ? '末班列車進站' : '月台 01  ·  末班列車',400,68)
+}
+function drawTurkey(p){
+  ctx.save();ctx.translate(Math.round(p.x),Math.round(p.y));ctx.scale(p.face,1)
+  rect(-17,12,36,5,'#171624')
+  const step = p.moving ? Math.round(Math.sin(game.time*24)*3) : 0
+  for(const [x,y,h,c] of [[-21,-9,19,'#9e4c40'],[-18,-16,26,'#db714b'],[-12,-20,28,'#ff9a58'],[-5,-17,25,'#ffc36a']]) {
+    rect(x,y,7,h,c);rect(x+1,y+4,3,4,'#ffd183')
+  }
+  rect(-10,-4,23,16,'#6f403b');rect(-6,0,18,10,game.job.costume);rect(-5,4,16,3,'#f7e2ac')
+  rect(-5,11,3,6+step,'#e89a4d');rect(5,11,3,6-step,'#e89a4d')
+  rect(8,-15,11,17,'#f1ab68');rect(12,-18,5,4,'#df6755')
+  rect(15,-12,3,3,'#232035');rect(18,-8,6,4,'#ffd463')
+  rect(15,-4,5,7,'#d34b57');rect(13,4,9,5,'#5e6a85')
+  if(game.jobId==='warrior'){
+    rect(20,-5,4,16,'#d6dce9');rect(17,5,10,3,'#e9a95c')
+  }else if(game.jobId==='rogue'){
+    rect(20,1,7,3,'#efd2e6');rect(12,8,9,3,'#efd2e6')
+    rect(7,-18,13,4,'#49385c')
+  }else if(game.jobId==='mage'){
+    rect(22,-4,3,18,'#9b674e');rect(20,-8,7,7,'#88d8ff')
+    rect(4,-16,17,4,'#4672a1');rect(9,-22,8,6,'#4672a1')
+  }else{
+    rect(23,-4,3,16,'#b3774e');rect(20,-5,5,3,'#dba868')
+    rect(20,10,5,3,'#dba868');rect(20,-3,1,14,'#eee3b5')
+  }
+  ctx.restore()
+}
+function draw(){
+  drawStation()
+  for(const gem of game.gems){
+    rect(gem.x-3,gem.y-5,6,10,'#6de5b8');rect(gem.x-5,gem.y-2,10,4,'#9ffad8')
+  }
+  for(const enemy of game.enemies){
+    const {x,y,r,color,boss} = enemy
+    rect(x-r,y+r-2,r*2,5,'#181524')
+    rect(x-r,y-r+4,r*2,r*2-4,color)
+    rect(x-r+4,y-r,r*2-8,6,color)
+    rect(x-r+2,y-r-3,4,9,color);rect(x+r-6,y-r-3,4,9,color)
+    rect(x-r/2,y-4,3,4,'#ffe1aa');rect(x+r/2-2,y-4,3,4,'#ffe1aa')
+    if(boss){rect(x-30,y-r-15,60,5,'#321e31');rect(x-30,y-r-15,60*enemy.hp/enemy.maxHp,5,'#fb6575')}
+  }
+  for(const shot of game.shots){
+    ctx.save();ctx.translate(shot.x,shot.y);ctx.rotate(Math.atan2(shot.vy,shot.vx))
+    if(game.jobId==='mage'){
+      rect(-6,-5,12,10,'#fa9a5b');rect(-3,-3,7,6,'#fff0ae')
+    }else{
+      rect(-8,-1,17,2,'#eadca7');rect(5,-3,5,6,game.job.color)
+    }
+    ctx.restore()
+  }
+  if(game.player.invulnerable<=0 || Math.floor(game.time*15)%2===0)drawTurkey(game.player)
+  for(const fx of game.effects){
+    ctx.globalAlpha=fx.life/fx.total
+    if(fx.arc){
+      ctx.strokeStyle=fx.color;ctx.lineWidth=6
+      ctx.beginPath();ctx.arc(fx.x,fx.y,fx.r,fx.arc[0],fx.arc[1]);ctx.stroke()
+    }else if(fx.r)circle(fx.x,fx.y,Math.max(1,fx.r*(1-fx.life/fx.total)),fx.color,4)
+    else rect(fx.x-3,fx.y-3,6,6,fx.color)
+  }
+  ctx.globalAlpha=1
+}
+function panel(title,message,options){
+  ui.title.textContent=title;ui.message.textContent=message
+  ui.choices.classList.remove('classes')
+  ui.choices.replaceChildren()
+  for(const [label,action] of options){
+    const button=document.createElement('button')
+    button.textContent=label
+    button.addEventListener('click',action)
+    ui.choices.append(button)
+  }
+  ui.overlay.hidden=false
+  ui.choices.firstElementChild?.focus()
+}
+function play(){state='playing';ui.overlay.hidden=true;ui.pause.textContent='暫停'}
+function chooseJob(){
+  state='ready';keys.clear();pointer=null
+  panel('火雞末班車','選擇職業。撐到列車進站，再打倒隧道巨怪。',[])
+  ui.choices.classList.add('classes')
+  for(const [id,job] of Object.entries(jobs)){
+    const button=document.createElement('button')
+    const name=document.createElement('strong')
+    const description=document.createElement('small')
+    name.textContent=job.name+' · '+job.weapon
+    description.textContent=job.description
+    button.append(name,description)
+    button.addEventListener('click',()=>start(id))
+    ui.choices.append(button)
+  }
+}
+function start(jobId){reset(jobId);keys.clear();pointer=null;play();updateHud()}
+function togglePause(){
+  if(state==='paused'){play();return}
+  if(state!=='playing')return
+  state='paused';keys.clear();pointer=null;ui.pause.textContent='繼續'
+  panel('暫停','列車倒數已暫停。',[['繼續',play],['更換職業',chooseJob]])
+}
+function finish(win){
+  state='ended'
+  panel(win?'搭上末班車！':'錯過末班車', '擊倒 '+game.kills+' 隻怪物 · 等級 '+game.level,[['再玩一局',()=>start(game.jobId)],['更換職業',chooseJob]])
+}
+const upgrades=[
+  ['武器傷害 +7',()=>game.power+=7],
+  ['縮短射擊間隔 18%',()=>game.interval*=.82],
+  ['移動速度 +18',()=>game.player.speed+=18],
+  ['回復 35 生命',()=>game.player.hp=Math.min(game.job.hp,game.player.hp+35)],
+  ['震波冷卻縮短 15%',()=>game.pulseCooldown*=.85]
+]
+function threshold(){return 5+game.level*3}
+function levelUp(){
+  game.xp-=threshold();game.level++;state='upgrade';keys.clear();pointer=null
+  const masteryLabels={warrior:'闊劍揮斬範圍 +12',rogue:'雙匕首命中次數 +1',mage:'火球爆炸範圍 +12',archer:'穿透箭可多命中 1 隻'}
+  const choices=[...upgrades,[masteryLabels[game.jobId],()=>game.mastery++]]
+  const options=Array.from({length:3},()=>{
+    const index=Math.floor(Math.random()*choices.length)
+    const [[label,apply]]=choices.splice(index,1)
+    return [label,()=>{apply();play()}]
+  })
+  panel('升到 Lv. '+game.level,'選一項升級',options)
+}
+function spawn(boss=false){
+  const side=Math.floor(Math.random()*4)
+  const x=side===0?6:side===1?794:30+Math.random()*740
+  const y=side===2?6:side===3?474:30+Math.random()*420
+  const roll=Math.random()
+  const type=boss?[28,630,78,'#a44260'] : roll<.18&&game.time>40?[15,45,43,'#7b597a']:roll<.40&&game.time>18?[8,14,108,'#cc6f69']:[11,17,61,'#7660ab']
+  const [r,hp,speed,color]=type
+  game.enemies.push({x,y,r,hp,maxHp:hp,speed,color,boss})
+}
+function hit(enemy,power){enemy.hp-=power}
+function wave(isGrid){
+  if(state!=='playing')return
+  const p=game.player
+  if(isGrid){
+    if(game.charge<3)return
+    game.charge=0;game.grid=.8
+    for(const enemy of game.enemies)if(enemy.y>=103&&enemy.y<=377)hit(enemy,105)
+  }else{
+    if(game.pulse>0)return
+    game.pulse=game.pulseCooldown
+    game.effects.push({x:p.x,y:p.y,r:112,life:.42,total:.42,color:'#ffd295'})
+    for(const enemy of game.enemies){
+      const d=distance(p,enemy)
+      if(d>112)continue
+      hit(enemy,25)
+      const push=enemy.boss?20:55
+      enemy.x+=(enemy.x-p.x)/Math.max(1,d)*push
+      enemy.y+=(enemy.y-p.y)/Math.max(1,d)*push
+    }
+  }
+}
+function weaponRange(){
+  return game.job.range+(game.jobId==='warrior'?game.mastery*12:0)
+}
+function attack(target){
+  const {player:p,jobId,job,mastery,power}=game
+  const angle=Math.atan2(target.y-p.y,target.x-p.x)
+  game.fire=Math.max(.12,game.interval)
+  if(jobId==='warrior'||jobId==='rogue'){
+    const halfArc=jobId==='warrior'?1.05:.37
+    game.effects.push({x:p.x,y:p.y,r:weaponRange()*.84,arc:[angle-halfArc,angle+halfArc],life:.19,total:.19,color:job.color})
+    if(jobId==='rogue'){
+      hit(target,power*(2+mastery))
+      return
+    }
+    for(const enemy of game.enemies){
+      if(enemy.hp<=0||distance(p,enemy)>weaponRange())continue
+      const offset=Math.atan2(enemy.y-p.y,enemy.x-p.x)-angle
+      if(Math.cos(offset)>=Math.cos(halfArc))hit(enemy,power)
+    }
+    return
+  }
+  const speed=jobId==='mage'?336:535
+  game.shots.push({x:p.x,y:p.y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,
+    life:(weaponRange()+70)/speed, remaining:2+mastery, targets:new Set()})
+}
+function update(dt){
+  const p=game.player
+  game.time+=dt;game.fire-=dt;game.spawn-=dt
+  game.pulse=Math.max(0,game.pulse-dt);game.grid=Math.max(0,game.grid-dt)
+  p.invulnerable=Math.max(0,p.invulnerable-dt)
+  let dx=Number(keys.has('d')||keys.has('arrowright'))-Number(keys.has('a')||keys.has('arrowleft'))
+  let dy=Number(keys.has('s')||keys.has('arrowdown'))-Number(keys.has('w')||keys.has('arrowup'))
+  if(pointer){dx=pointer.dx;dy=pointer.dy}
+  const length=Math.hypot(dx,dy)
+  p.moving=length>.01
+  if(p.moving){
+    p.x=Math.max(17,Math.min(783,p.x+dx/length*p.speed*dt))
+    p.y=Math.max(20,Math.min(460,p.y+dy/length*p.speed*dt))
+    if(dx)p.face=Math.sign(dx)
+  }
+  if(game.time>=duration&&!game.bossSpawned){game.bossSpawned=true;spawn(true)}
+  if(game.spawn<=0&&game.enemies.length<95){
+    spawn();game.spawn=Math.max(.28,1.25-game.time*.0035)
+  }
+  let nearest=null, nearestDistance=weaponRange()
+  for(const enemy of game.enemies){
+    if(enemy.hp<=0)continue
+    const d=distance(enemy,p)
+    if(d<nearestDistance){nearest=enemy;nearestDistance=d}
+    if(d>1){
+      enemy.x+=(p.x-enemy.x)/d*(enemy.speed+Math.min(30,game.time*.1))*dt
+      enemy.y+=(p.y-enemy.y)/d*(enemy.speed+Math.min(30,game.time*.1))*dt
+    }
+    if(d<enemy.r+11 && p.invulnerable<=0){
+      p.hp-=enemy.boss?24:12;p.invulnerable=.65
+    }
+  }
+  if(nearest&&game.fire<=0)attack(nearest)
+  for(const shot of game.shots){
+    shot.x+=shot.vx*dt;shot.y+=shot.vy*dt;shot.life-=dt
+    for(const enemy of game.enemies){
+      if(enemy.hp<=0||shot.targets.has(enemy)||distance(shot,enemy)>enemy.r+5)continue
+      if(game.jobId==='mage'){
+        const radius=64+game.mastery*12
+        for(const nearby of game.enemies)if(distance(shot,nearby)<=radius)hit(nearby,game.power)
+        game.effects.push({x:shot.x,y:shot.y,r:radius,life:.32,total:.32,color:'#ffae69'})
+        shot.life=0
+        break
+      }
+      hit(enemy,game.power)
+      shot.targets.add(enemy)
+      if(--shot.remaining===0){shot.life=0;break}
+    }
+  }
+  game.shots=game.shots.filter(s=>s.life>0)
+  game.enemies=game.enemies.filter(enemy=>{
+    if(enemy.hp>0)return true
+    game.kills++
+    game.gems.push({x:enemy.x,y:enemy.y,value:enemy.maxHp>=45?3:2})
+    game.effects.push({x:enemy.x,y:enemy.y,life:.19,total:.19,color:enemy.color})
+    if(enemy.boss)game.bossDefeated=true
+    return false
+  })
+  game.gems=game.gems.filter(gem=>{
+    const d=distance(gem,p)
+    if(d<18){
+      game.xp+=gem.value;game.charge=Math.min(3,game.charge+.25);return false
+    }
+    if(d<64){gem.x+=(p.x-gem.x)/d*225*dt;gem.y+=(p.y-gem.y)/d*225*dt}
+    return true
+  })
+  game.effects=game.effects.filter(fx=>(fx.life-=dt)>0)
+  if(p.hp<=0)finish(false)
+  else if(game.bossDefeated)finish(true)
+  else if(game.xp>=threshold())levelUp()
+}
+function updateHud(){
+  const left=Math.max(0,Math.ceil(duration-game.time))
+  ui.clock.textContent=game.bossSpawned?'擊倒隧道巨怪':String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0')
+  ui.stats.textContent=(state==='ready'?'':game.job.name+' · ')+'生命 '+Math.max(0,game.player.hp)+' · Lv. '+game.level+' · 擊倒 '+game.kills
+  ui.fill.style.width=Math.min(100,game.xp/threshold()*100)+'%'
+  ui.pulse.textContent=game.pulse>0?'震波 '+Math.ceil(game.pulse)+'秒':'震波 Space'
+  ui.grid.textContent='電網 E · '+Math.floor(game.charge*100/3)+'%'
+  ui.pulse.disabled=state!=='playing'||game.pulse>0
+  ui.grid.disabled=state!=='playing'||game.charge<3
+  ui.pause.disabled=!['paused','playing'].includes(state)
+}
+function frame(now){
+  const dt=Math.min(.04,(now-(last||now))/1000)
+  last=now
+  if(state==='playing')update(dt)
+  draw()
+  if(game.grid>0){
+    ctx.globalAlpha=game.grid*.45
+    rect(0,105,width,270,'#7febec')
+    for(let x=16;x<width;x+=32)rect(x,105,2,270,'#caffff')
+    ctx.globalAlpha=1
+  }
+  updateHud()
+  requestAnimationFrame(frame)
+}
+ui.pause.addEventListener('click',togglePause)
+ui.pulse.addEventListener('click',()=>wave(false))
+ui.grid.addEventListener('click',()=>wave(true))
+window.addEventListener('keydown',event=>{
+  const key=event.key.toLowerCase()
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(key)&&state==='playing')event.preventDefault()
+  if(state==='playing')keys.add(key)
+  if(event.repeat)return
+  if(key===' ')wave(false)
+  if(key==='e')wave(true)
+  if(key==='escape'||key==='p')togglePause()
+})
+window.addEventListener('keyup',event=>keys.delete(event.key.toLowerCase()))
+window.addEventListener('blur',()=>{keys.clear();pointer=null})
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='playing')togglePause()})
+canvas.addEventListener('pointerdown',event=>{
+  if(state!=='playing'||pointer)return
+  canvas.setPointerCapture(event.pointerId)
+  pointer={id:event.pointerId,x:event.clientX,y:event.clientY,dx:0,dy:0}
+})
+canvas.addEventListener('pointermove',event=>{
+  if(pointer?.id!==event.pointerId)return
+  pointer.dx=(event.clientX-pointer.x)*width/canvas.clientWidth
+  pointer.dy=(event.clientY-pointer.y)*height/canvas.clientHeight
+})
+for(const type of ['pointerup','pointercancel','lostpointercapture']){
+  canvas.addEventListener(type,event=>{if(pointer?.id===event.pointerId)pointer=null})
+}
+reset()
+chooseJob()
+requestAnimationFrame(frame)
+</script>
